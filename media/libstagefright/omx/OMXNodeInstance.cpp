@@ -904,6 +904,19 @@ status_t OMXNodeInstance::storeMetaDataInBuffers_l(
         return BAD_VALUE;
     }
 
+    // Legacy Exynos decoders accept metadata mode on the output port but keep
+    // treating pBuffer as a gralloc handle, so they lock the 8-byte metadata
+    // buffer itself (mapper BAD_BUFFER, black video). Refuse it: ACodec then
+    // falls back to preset native window buffers, which they do support.
+    if (portIndex == kPortIndexOutput && enable && isExynosComponent(mName)
+            && strstr(mName, "Decoder") != NULL) {
+        CLOGW("legacy Exynos decoder: no metadata mode on output; using fallback");
+        if (type != NULL) {
+            *type = kMetadataBufferTypeInvalid;
+        }
+        return ERROR_UNSUPPORTED;
+    }
+
     OMX_INDEXTYPE index;
     OMX_STRING name = const_cast<OMX_STRING>(
             "OMX.google.android.index.storeMetaDataInBuffers");
