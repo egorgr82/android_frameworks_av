@@ -98,6 +98,12 @@ static const OMX_U32 kPortIndexOutput = 1;
 
 namespace android {
 
+// mName is the debug name, without the "OMX." prefix (ADebug::GetDebugName)
+static bool isExynosComponent(const char *name) {
+    return name != NULL && (!strncmp(name, "OMX.Exynos.", 11) || !strncmp(name, "Exynos.", 7));
+}
+
+
 struct BufferMeta {
     explicit BufferMeta(
             const sp<IMemory> &mem, const sp<IHidlMemory> &hidlMemory,
@@ -1156,6 +1162,10 @@ status_t OMXNodeInstance::useBuffer_l(
             allottedSize = sizeof(VideoNativeMetadata);
         } else if (mMetadataType[portIndex] == kMetadataBufferTypeNativeHandleSource) {
             allottedSize = sizeof(VideoNativeHandleMetadata);
+            if (portIndex == kPortIndexInput && isExynosComponent(mName)) {
+                // Room for the CameraSource layout written in updateNativeHandleInMeta_l
+                allottedSize = sizeof(int32_t) + 2 * sizeof(void *);
+            }
         } else {
             return BAD_VALUE;
         }
@@ -1459,6 +1469,35 @@ status_t OMXNodeInstance::updateNativeHandleInMeta_l(
     BufferMeta *bufferMeta = (BufferMeta *)(header->pAppPrivate);
     sp<ABuffer> data = bufferMeta->getBuffer(header, false /* limit */);
     bufferMeta->setNativeHandle(nativeHandle);
+    // Exynos HAL1 camera frames (see camera.device@1.0-impl): the handle holds
+    // the Y and CbCr plane fds plus the buffer index. The Samsung OMX encoder
+    // blobs only take kMetadataBufferTypeCameraSource: type, then the plane
+    // fds. The fds are valid in this process and the handle stays referenced
+    // by bufferMeta until the buffer comes back.
+    if (portIndex == kPortIndexInput && nativeHandle != NULL
+            && isExynosComponent(mName)) {
+        const native_handle_t *h = nativeHandle->handle();
+        struct ExynosCameraSourceMeta {
+            int32_t type;
+            void *fdPlaneY;
+            void *fdPlaneCbcr;
+        };
+        if (h != NULL && h->numFds == 2 && h->numInts == 1
+                && data->capacity() < sizeof(ExynosCameraSourceMeta)) {
+            ALOGE("%s: metadata buffer too small (%zu) for CameraSource input", mName,
+                    data->capacity());
+        }
+        if (h != NULL && h->numFds == 2 && h->numInts == 1
+                && data->capacity() >= sizeof(ExynosCameraSourceMeta)) {
+            ExynosCameraSourceMeta &meta = *(ExynosCameraSourceMeta *)(data->data());
+            meta.type = kMetadataBufferTypeCameraSource;
+            meta.fdPlaneY = (void *)(intptr_t)h->data[0];
+            meta.fdPlaneCbcr = (void *)(intptr_t)h->data[1];
+            ALOGV("%s: camera frame fds %d/%d as CameraSource metadata", mName,
+                    h->data[0], h->data[1]);
+            return OK;
+        }
+    }
     if (mMetadataType[portIndex] == kMetadataBufferTypeNativeHandleSource
             && data->capacity() >= sizeof(VideoNativeHandleMetadata)) {
         VideoNativeHandleMetadata &metadata = *(VideoNativeHandleMetadata *)(data->data());
