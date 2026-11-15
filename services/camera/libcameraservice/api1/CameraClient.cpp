@@ -471,7 +471,14 @@ void CameraClient::stopPreview() {
 
 
     disableMsgType(CAMERA_MSG_PREVIEW_FRAME);
+    // Some HAL1 implementations (Exynos libexynoscamera) wait in stopPreview()
+    // for their face detection callback thread, which spins in
+    // lockIfMessageWanted() on mLock as long as preview metadata is wanted:
+    // a deadlock. Drop metadata callbacks while the HAL stops the preview.
+    int32_t metadata = android_atomic_and(~CAMERA_MSG_PREVIEW_METADATA, &mMsgEnabled) &
+            CAMERA_MSG_PREVIEW_METADATA;
     mHardware->stopPreview();
+    if (metadata) android_atomic_or(CAMERA_MSG_PREVIEW_METADATA, &mMsgEnabled);
     sCameraService->updateProxyDeviceState(
         hardware::ICameraServiceProxy::CAMERA_STATE_IDLE,
         mCameraIdStr, mCameraFacing, mClientPackageName,
