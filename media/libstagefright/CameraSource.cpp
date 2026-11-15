@@ -166,6 +166,12 @@ static int32_t getColorFormat(const char* colorFormat) {
         return OMX_QCOM_COLOR_FormatYVU420SemiPlanar;
     }
 
+    // Samsung Exynos HAL1 (CameraParameters::PIXEL_FORMAT_YUV420SP_NV21),
+    // taken by the Exynos encoder as OMX_SEC_COLOR_FormatNV21Linear
+    if (!strcmp(colorFormat, "nv21")) {
+        return 0x7F000011;
+    }
+
     ALOGE("Uknown color format (%s), please add it to "
          "CameraSource::getColorFormat", colorFormat);
 
