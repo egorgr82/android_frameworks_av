@@ -175,6 +175,8 @@ private:
     void                    enableMsgType(int32_t msgType);
     void                    disableMsgType(int32_t msgType);
     volatile int32_t        mMsgEnabled;
+    // set while mLock is held around a HAL call that stops the preview
+    volatile int32_t        mHalStoppingPreview = 0;
 
     // This function keeps trying to grab mLock, or give up if the message
     // is found to be disabled. It returns true if mLock is grabbed.

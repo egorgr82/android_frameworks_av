@@ -314,7 +314,10 @@ status_t CameraClient::setPreviewWindow(const sp<IBinder>& binder,
         if (window != 0) {
             mHardware->setPreviewScalingMode(NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW);
             mHardware->setPreviewTransform(mOrientation);
+            // libexynoscamera stops and restarts the preview here
+            android_atomic_release_store(1, &mHalStoppingPreview);
             result = mHardware->setPreviewWindow(window);
+            android_atomic_release_store(0, &mHalStoppingPreview);
         }
     }
 
@@ -471,14 +474,9 @@ void CameraClient::stopPreview() {
 
 
     disableMsgType(CAMERA_MSG_PREVIEW_FRAME);
-    // Some HAL1 implementations (Exynos libexynoscamera) wait in stopPreview()
-    // for their face detection callback thread, which spins in
-    // lockIfMessageWanted() on mLock as long as preview metadata is wanted:
-    // a deadlock. Drop metadata callbacks while the HAL stops the preview.
-    int32_t metadata = android_atomic_and(~CAMERA_MSG_PREVIEW_METADATA, &mMsgEnabled) &
-            CAMERA_MSG_PREVIEW_METADATA;
+    android_atomic_release_store(1, &mHalStoppingPreview);
     mHardware->stopPreview();
-    if (metadata) android_atomic_or(CAMERA_MSG_PREVIEW_METADATA, &mMsgEnabled);
+    android_atomic_release_store(0, &mHalStoppingPreview);
     sCameraService->updateProxyDeviceState(
         hardware::ICameraServiceProxy::CAMERA_STATE_IDLE,
         mCameraIdStr, mCameraFacing, mClientPackageName,
@@ -826,6 +824,14 @@ void CameraClient::disableMsgType(int32_t msgType) {
 bool CameraClient::lockIfMessageWanted(int32_t msgType) {
     int sleepCount = 0;
     while (mMsgEnabled & msgType) {
+        // Some HAL1 implementations (Exynos libexynoscamera) wait for their
+        // callback threads while they stop the preview, and we hold mLock
+        // around that call: waiting for mLock here would deadlock.
+        if (android_atomic_acquire_load(&mHalStoppingPreview)) {
+            ALOGW("lockIfMessageWanted(%d): HAL is stopping the preview, dropping message",
+                    msgType);
+            return false;
+        }
         if (mLock.tryLock() == NO_ERROR) {
             if (sleepCount > 0) {
                 LOG1("lockIfMessageWanted(%d): waited for %d ms",
